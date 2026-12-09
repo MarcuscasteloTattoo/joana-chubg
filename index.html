@@ -904,24 +904,15 @@ $("reviews").addEventListener("click", (e) => {
       /* para a API de Conversões no Make: mesmo id do Pixel e cookies da Meta */
       event_id: eventId, fbp: cookie("_fbp"), fbc: cookie("_fbc"),
     });
-    /* sucesso confirmado pelo servidor: mostra a confirmação e dispara o Lead (uma vez) */
-    const confirmado = () => {
-      $("form-ok").textContent = L.form.ok; $("form-ok").hidden = false;
-      botao.removeAttribute("aria-busy"); /* o botão continua travado: o pedido já foi feito */
-      if (jaContou(digits)) return;
+    /* envia ao Make; a resposta não é lida e não interfere no Lead */
+    if (site.webhook) try { fetch(site.webhook, { method: "POST", body: dados, mode: "cors" }).catch(() => {}); } catch (_) {}
+    /* formulário validado e enviado: mostra a confirmação e dispara o Lead (uma vez) */
+    $("form-ok").textContent = L.form.ok; $("form-ok").hidden = false;
+    botao.removeAttribute("aria-busy"); /* o botão continua travado: o pedido já foi feito */
+    if (!jaContou(digits)) {
       marcarContado(digits, eventId);
       try { if (typeof fbq === "function") fbq("track", "Lead", {}, { eventID: eventId }); } catch (_) {}
-    };
-    /* falhou ou não deu para confirmar: nada de Lead; libera o botão para tentar de novo */
-    const naoConfirmado = (motivo) => {
-      enviando = false; botao.disabled = false; botao.removeAttribute("aria-busy");
-      try { console.warn("[Meta Pixel] Lead não enviado: envio do formulário não confirmado pelo servidor.", motivo || ""); } catch (_) {}
-    };
-    if (site.webhook) {
-      fetch(site.webhook, { method: "POST", body: dados, mode: "cors" })
-        .then((r) => (r.ok ? confirmado() : naoConfirmado("HTTP " + r.status)))
-        .catch((err) => naoConfirmado(err && err.message));
-    } else naoConfirmado("sem webhook");
+    }
     /* o pedido vai escrito na mensagem do WhatsApp (assim nada se perde mesmo sem webhook) */
     const m = L.form.msg;
     const linhas = [m.titulo, "", `*${m.nome}:* ${nome.value.trim()}`, `*${m.tel}:* ${tel.value}`,
