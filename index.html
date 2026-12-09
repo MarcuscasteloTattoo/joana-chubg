@@ -281,6 +281,8 @@ n.queue=[];t=b.createElement(e);t.async=!0;
 t.src=v;s=b.getElementsByTagName(e)[0];
 s.parentNode.insertBefore(t,s)}(window,document,'script',
 'https://connect.facebook.net/en_US/fbevents.js');
+/* sem eventos automáticos por clique (regras sem código do Gerenciador de Eventos): o Lead sai só do formulário confirmado */
+fbq('set', 'autoConfig', false, '4115437095256052');
 fbq('init', '4115437095256052');
 fbq('track', 'PageView');
 </script>
@@ -870,27 +872,56 @@ $("reviews").addEventListener("click", (e) => {
   sels.forEach((s) => s.addEventListener("change", () => { if (s.value) setErr(s, ""); }));
   /* rótulo da opção no idioma da página (o valor enviado fica em português) */
   const rotulo = (s) => (s.selectedOptions[0] || {}).textContent || s.value;
+  const botao = form.querySelector('button[type="submit"]');
+  let enviando = false;
+  /* event_id único por envio: o mesmo id vai no Pixel (eventID) e no webhook (event_id), para a Meta deduplicar navegador + servidor */
+  const novoEventId = () => "lead-" + (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12));
+  const cookie = (n) => (document.cookie.match(new RegExp("(?:^|; )" + n + "=([^;]*)")) || [])[1] || "";
+  /* um Lead por pessoa por sessão: recarregar a página e reenviar o mesmo WhatsApp não conta de novo */
+  const chaveLead = (digits) => "jc_lead_" + digits;
+  const jaContou = (digits) => { try { return !!sessionStorage.getItem(chaveLead(digits)); } catch (_) { return false; } };
+  const marcarContado = (digits, id) => { try { sessionStorage.setItem(chaveLead(digits), id); } catch (_) {} };
   form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (enviando) return; /* clique repetido enquanto o envio anterior não terminou */
     const okN = nome.value.trim().length >= 2, okT = telOk(tel.value);
     setErr(nome, okN ? "" : L.form.errNome); setErr(tel, okT ? "" : L.form.errTel);
     sels.forEach((s) => setErr(s, s.value ? "" : L.form.errSel));
     if (!okN) return nome.focus();
     if (!okT) return tel.focus();
     const vazio = sels.find((s) => !s.value); if (vazio) return vazio.focus();
+    /* daqui para baixo o envio é válido: trava o botão para não haver segundo envio */
+    enviando = true; botao.disabled = true; botao.setAttribute("aria-busy", "true");
     const digits = tel.value.replace(/\D/g, "");
-    /* envia o cadastro para o Make (formato de formulário, não precisa de CORS) */
+    const eventId = novoEventId();
+    /* envia o cadastro para o Make (formato de formulário = requisição simples, sem pré-checagem) */
     const dados = new URLSearchParams({
       nome: nome.value.trim(), telefone: tel.value, telefone_whatsapp: "55" + digits,
       local: sels[0].value, tamanho: sels[1].value, estilo: sels[2].value, orcamento: sels[3].value, ideia: ideia.value.trim(),
       idioma: document.documentElement.lang, pagina: location.href,
       /* data e hora de Brasília: 23/10/2026 16:29:05 */
       data: new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).replace(",", ""),
+      /* para a API de Conversões no Make: mesmo id do Pixel e cookies da Meta */
+      event_id: eventId, fbp: cookie("_fbp"), fbc: cookie("_fbc"),
     });
-    if (site.webhook) try { fetch(site.webhook, { method: "POST", body: dados, mode: "no-cors", keepalive: true }).catch(() => {}); } catch (_) {}
-    $("form-ok").textContent = L.form.ok; $("form-ok").hidden = false;
-    /* Meta Pixel: evento Lead, uma vez por envio válido (só chega aqui depois de toda a validação) */
-    try { if (typeof fbq === "function") fbq('track', 'Lead'); } catch (_) {}
+    /* sucesso confirmado pelo servidor: mostra a confirmação e dispara o Lead (uma vez) */
+    const confirmado = () => {
+      $("form-ok").textContent = L.form.ok; $("form-ok").hidden = false;
+      botao.removeAttribute("aria-busy"); /* o botão continua travado: o pedido já foi feito */
+      if (jaContou(digits)) return;
+      marcarContado(digits, eventId);
+      try { if (typeof fbq === "function") fbq("track", "Lead", {}, { eventID: eventId }); } catch (_) {}
+    };
+    /* falhou ou não deu para confirmar: nada de Lead; libera o botão para tentar de novo */
+    const naoConfirmado = (motivo) => {
+      enviando = false; botao.disabled = false; botao.removeAttribute("aria-busy");
+      try { console.warn("[Meta Pixel] Lead não enviado: envio do formulário não confirmado pelo servidor.", motivo || ""); } catch (_) {}
+    };
+    if (site.webhook) {
+      fetch(site.webhook, { method: "POST", body: dados, mode: "cors" })
+        .then((r) => (r.ok ? confirmado() : naoConfirmado("HTTP " + r.status)))
+        .catch((err) => naoConfirmado(err && err.message));
+    } else naoConfirmado("sem webhook");
     /* o pedido vai escrito na mensagem do WhatsApp (assim nada se perde mesmo sem webhook) */
     const m = L.form.msg;
     const linhas = [m.titulo, "", `*${m.nome}:* ${nome.value.trim()}`, `*${m.tel}:* ${tel.value}`,
